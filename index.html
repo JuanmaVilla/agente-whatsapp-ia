@@ -506,16 +506,24 @@ La persona con la que hablas **NO sabe programar. NO toca código. NO escribe co
     var boton = document.getElementById("copiar");
     var txt = document.getElementById("copiar-txt");
     var cache = null;
+    var pidiendo = null;
     var volver;
 
     /*
-      El prompt se pide al pulsar, no al cargar: son 292 KB y la mayoría de
-      quien entra viene a ver el vídeo. Se guarda en memoria por si vuelve a
-      pulsar.
+      El prompt no se incrusta en el HTML: son 292 KB y mucha gente entra solo a
+      ver el vídeo. Se pide aparte y se guarda en memoria.
+
+      Pero se pide ANTES de que nadie pulse, no al pulsar. El motivo es concreto:
+      el permiso para escribir en el portapapeles solo dura un instante desde el
+      clic, y esperar a que baje el archivo se come esa ventana — en una conexión
+      lenta el navegador rechaza la copia. Teniéndolo ya en memoria, la copia
+      ocurre dentro del propio clic y funciona siempre.
     */
     function traer() {
       if (cache) return Promise.resolve(cache);
-      return fetch("MASTER-PROMPT.md")
+      if (pidiendo) return pidiendo;
+
+      pidiendo = fetch("MASTER-PROMPT.md")
         .then(function (r) {
           if (!r.ok) throw new Error("HTTP " + r.status);
           return r.text();
@@ -524,8 +532,23 @@ La persona con la que hablas **NO sabe programar. NO toca código. NO escribe co
           var i = t.indexOf(MARCA, t.indexOf(MARCA) + 1);
           cache = i === -1 ? t : t.slice(i + MARCA.length).replace(/^\n+/, "");
           return cache;
+        })
+        .catch(function (e) {
+          pidiendo = null;
+          throw e;
         });
+
+      return pidiendo;
     }
+
+    /* En cuanto la página está tranquila, y sin bloquear nada. */
+    var precargar = function () { traer().catch(function () {}); };
+    if ("requestIdleCallback" in window) {
+      requestIdleCallback(precargar, { timeout: 2500 });
+    } else {
+      setTimeout(precargar, 1200);
+    }
+    boton.addEventListener("pointerenter", precargar);
 
     function listo() {
       boton.classList.add("hecho");
@@ -552,24 +575,56 @@ La persona con la que hablas **NO sabe programar. NO toca código. NO escribe co
     }
 
     boton.addEventListener("click", function () {
+      /* Camino normal: ya está en memoria, se copia dentro del propio clic. */
+      if (cache) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(cache).then(listo, function () {
+            respaldo(cache);
+          });
+        } else {
+          respaldo(cache);
+        }
+        return;
+      }
+
+      /*
+        Todavía no llegó. `ClipboardItem` acepta una promesa y mantiene vivo el
+        permiso mientras se resuelve — es la única forma de copiar algo que aún
+        se está descargando sin que Safari lo rechace.
+      */
+      if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+        txt.textContent = "Preparando…";
+        navigator.clipboard
+          .write([
+            new ClipboardItem({
+              "text/plain": traer().then(function (t) {
+                return new Blob([t], { type: "text/plain" });
+              })
+            })
+          ])
+          .then(listo, function () {
+            traer().then(respaldo, falló);
+          });
+        return;
+      }
+
+      /* Sin ClipboardItem no queda otra que esperar y probar. */
       boton.disabled = true;
       txt.textContent = "Preparando…";
-
-      traer()
-        .then(function (texto) {
-          boton.disabled = false;
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            return navigator.clipboard.writeText(texto).then(listo, function () {
-              respaldo(texto);
-            });
-          }
-          respaldo(texto);
-        })
-        .catch(function () {
-          boton.disabled = false;
-          txt.textContent = "No se pudo cargar — usá Descargar .md";
-        });
+      traer().then(function (texto) {
+        boton.disabled = false;
+        respaldo(texto);
+      }, function () {
+        boton.disabled = false;
+        falló();
+      });
     });
+
+    function falló() {
+      boton.disabled = false;
+      boton.classList.remove("hecho");
+      txt.textContent = "No se pudo copiar — usá Descargar .md";
+    }
   })();
 </script>
 </body>
